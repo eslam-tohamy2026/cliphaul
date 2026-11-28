@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cliphaul - video &amp; audio downloader with a clean local UI</title>
+<meta name="description" content="Download video or audio from almost any site, in the format and quality you pick. A local web UI and CLI on top of yt-dlp and ffmpeg. Free, open source, zero dependencies.">
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --border:#2b333d; --text:#e6edf3; --dim:#8b949e; --accent:#4c8dff; --accent2:#7c5cff; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--text); font:16px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width:880px; margin:0 auto; padding:48px 20px 80px; }
+  h1 { font-size:44px; letter-spacing:-1px; background:linear-gradient(90deg,var(--accent),var(--accent2)); -webkit-background-clip:text; background-clip:text; color:transparent; display:inline-block; }
+  .sub { color:var(--dim); font-size:19px; margin:8px 0 24px; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:36px; }
+  .cta a { background:linear-gradient(90deg,var(--accent),var(--accent2)); color:#fff; text-decoration:none; border-radius:8px; padding:12px 22px; font-weight:600; }
+  .cta a.alt { background:transparent; border:1px solid var(--border); color:var(--text); }
+  img.shot { width:100%; border:1px solid var(--border); border-radius:12px; margin:14px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin:26px 0; }
+  .feat { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+  .feat h3 { font-size:15.5px; margin-bottom:6px; }
+  .feat p { color:var(--dim); font-size:14px; }
+  pre { background:#010409; border:1px solid var(--border); border-radius:10px; padding:16px; overflow-x:auto; font-size:13.5px; margin:12px 0; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  h2 { font-size:22px; margin:38px 0 8px; }
+  p.lead { color:var(--dim); }
+  footer { color:var(--dim); font-size:13px; margin-top:48px; border-top:1px solid var(--border); padding-top:18px; }
+  footer a, p a { color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>cliphaul</h1>
+  <p class="sub">Download video or audio from almost any site, in the format and quality you pick. A clean local web UI and a scriptable CLI on top of yt-dlp and ffmpeg.</p>
+  <div class="cta">
+    <a href="https://github.com/eslam-tohamy2026/cliphaul">Get it on GitHub</a>
+    <a class="alt" href="https://github.com/eslam-tohamy2026/cliphaul/releases">Releases</a>
+  </div>
+  <img class="shot" src="screenshot-probe.png" alt="cliphaul probe view: link checked, quality and format pickers shown">
+  <div class="grid">
+    <div class="feat"><h3>Any site yt-dlp supports</h3><p>YouTube, Vimeo, TikTok, X and a thousand more. Site fixes arrive with every yt-dlp update.</p></div>
+    <div class="feat"><h3>Video or audio, your format</h3><p>mp4 or webm up to 4K. Audio as mp3, m4a, opus, flac or wav.</p></div>
+    <div class="feat"><h3>Fast by default</h3><p>Three downloads at once, eight fragments per stream, live speed and ETA on every job.</p></div>
+    <div class="feat"><h3>Private and local</h3><p>Everything runs on your machine at 127.0.0.1. No accounts, no uploads, no tracking.</p></div>
+  </div>
+  <h2>Install in a minute</h2>
+  <p class="lead">Needs Node.js 18+, yt-dlp and ffmpeg. No npm install, no build step.</p>
+  <pre><code>pip install yt-dlp
+sudo apt install ffmpeg        # or: brew install ffmpeg
+git clone https://github.com/eslam-tohamy2026/cliphaul.git
+cd cliphaul &amp;&amp; node server.js    # open http://127.0.0.1:8734</code></pre>
+  <h2>Prefer the terminal?</h2>
+  <pre><code>node cli.js --audio --format mp3 "https://..."
+node cli.js --quality 720 --parallel 5 url1 url2 url3
+node cli.js --info "https://..."     # list qualities as JSON</code></pre>
+  <img class="shot" src="screenshot-queue.png" alt="cliphaul queue view with finished downloads">
+  <p class="lead">cliphaul is a downloader, not a lockpick. Only download content you own or have the rights to save, and respect each site's terms.</p>
+  <footer>MIT licensed. Built on <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> and <a href="https://ffmpeg.org">ffmpeg</a>. <a href="https://github.com/eslam-tohamy2026/cliphaul">Source on GitHub</a>.</footer>
+</div>
+</body>
+</html>
