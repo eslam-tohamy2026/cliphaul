@@ -31,17 +31,19 @@
 <body>
 <div class="wrap">
   <h1>cliphaul</h1>
-  <p class="sub">Download video or audio from almost any site, in the format and quality you pick. A clean local web UI and a scriptable CLI on top of yt-dlp and ffmpeg.</p>
+  <p class="sub">Download video or audio from almost any site, in the format and quality you pick. A clean local web UI and a scriptable CLI on top of yt-dlp and ffmpeg. Version 2.0.0 — now with playlists and subtitles.</p>
   <div class="cta">
     <a href="https://github.com/eslam-tohamy2026/cliphaul">Get it on GitHub</a>
     <a class="alt" href="https://github.com/eslam-tohamy2026/cliphaul/releases">Releases</a>
   </div>
   <img class="shot" src="screenshot-probe.png" alt="cliphaul probe view: link checked, quality and format pickers shown">
   <div class="grid">
-    <div class="feat"><h3>Any site yt-dlp supports</h3><p>YouTube, Vimeo, TikTok, X and a thousand more. Site fixes arrive with every yt-dlp update.</p></div>
-    <div class="feat"><h3>Video or audio, your format</h3><p>mp4 or webm up to 4K. Audio as mp3, m4a, opus, flac or wav.</p></div>
-    <div class="feat"><h3>Fast by default</h3><p>Three downloads at once, eight fragments per stream, live speed and ETA on every job.</p></div>
-    <div class="feat"><h3>Private and local</h3><p>Everything runs on your machine at 127.0.0.1. No accounts, no uploads, no tracking.</p></div>
+    <div class="feat"><h3>Any site yt-dlp supports</h3><p>1,000+ sites. Site fixes arrive with every yt-dlp update.</p></div>
+    <div class="feat"><h3>Video or audio, your format</h3><p>mp4 or webm up to 4K. Audio as mp3, m4a, opus, flac or wav — tagged with metadata and cover art.</p></div>
+    <div class="feat"><h3>Playlists and subtitles</h3><p>Playlist links are detected with their video count; download the whole list, numbered, or just one video. Subtitles in your language, embedded.</p></div>
+    <div class="feat"><h3>Fast by default</h3><p>Three downloads at once, eight fragments per stream, live speed and ETA on every job. Failed jobs can be retried.</p></div>
+    <div class="feat"><h3>Private and local</h3><p>Everything runs on your machine at 127.0.0.1. No accounts, no logins, no cookies, no uploads, no tracking.</p></div>
+    <div class="feat"><h3>Plain-language errors</h3><p>A bot check, a private video, a region block or a silent video each get an honest explanation — not a wall of yt-dlp output.</p></div>
   </div>
   <h2>Install in a minute</h2>
   <p class="lead">Needs Node.js 18+, yt-dlp and ffmpeg. No npm install, no build step.</p>
@@ -52,9 +54,12 @@ cd cliphaul &amp;&amp; node server.js    # open http://127.0.0.1:8734</code></pr
   <h2>Prefer the terminal?</h2>
   <pre><code>node cli.js --audio --format mp3 "https://..."
 node cli.js --quality 720 --parallel 5 url1 url2 url3
+node cli.js --playlist --subs es "https://.../playlist?list=..."
 node cli.js --info "https://..."     # list qualities as JSON</code></pre>
+  <h2>What it is not</h2>
+  <p class="lead">cliphaul is a downloader, not a lockpick. It uses no logins, no cookies and no DRM bypass, and it cannot fetch private or protected content. Downloading can still violate a site's terms even for personal use — only download content you own or have the rights to save, and respect each site's terms.</p>
   <img class="shot" src="screenshot-queue.png" alt="cliphaul queue view with finished downloads">
-  <p class="lead">cliphaul is a downloader, not a lockpick. Only download content you own or have the rights to save, and respect each site's terms.</p>
+  <p class="lead">Version 2.0.0 — see the <a href="https://github.com/eslam-tohamy2026/cliphaul/blob/main/CHANGELOG.md">changelog</a> for what changed.</p>
   <footer>MIT licensed. Built on <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> and <a href="https://ffmpeg.org">ffmpeg</a>. <a href="https://github.com/eslam-tohamy2026/cliphaul">Source on GitHub</a>.</footer>
 </div>
 </body>

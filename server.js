@@ -1,16 +1,24 @@
 'use strict';
 // cliphaul server: local web UI + JSON API wrapping yt-dlp and ffmpeg. Zero dependencies.
+//
+// The server only listens on 127.0.0.1: it is a tool for the person sitting
+// at this machine, not a service. It never fetches a site itself — yt-dlp
+// does the downloading, ffmpeg does the merging and converting.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { randomUUID } = require('crypto');
-const { curateFormats, buildArgs, parseProgress } = require('./lib');
+const {
+  VERSION, curateFormats, buildArgs, parseProgress, translateError,
+  isHttpUrl, isValidQuality, isValidFormat, isValidSubLang, clampInt,
+} = require('./lib');
 
-const PORT = Number(process.env.PORT || 8734);
+const PORT = clampInt(process.env.PORT, 1, 65535, 8734);
 const OUT_DIR = process.env.CLIPHAUL_OUT || path.join(process.env.HOME || '/tmp', 'cliphaul-downloads');
-const MAX_PARALLEL = Math.max(1, Number(process.env.CLIPHAUL_PARALLEL || 3));
+const MAX_PARALLEL = clampInt(process.env.CLIPHAUL_PARALLEL, 1, 10, 3);
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
+const MAX_JOBS = 100; // jobs are in-memory only; old finished ones drop off
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -29,16 +37,17 @@ function checkDeps(cb) {
 }
 
 function probe(url, cb) {
-  execFile(YTDLP, ['-J', '--no-playlist', '--no-warnings', '--', url],
+  // The default yt-dlp socket timeout is short; slower hosts (archive.org
+  // included) trip it on the first read. 60s costs nothing here.
+  execFile(YTDLP, ['-J', '--no-playlist', '--no-warnings', '--socket-timeout', '60', '--', url],
     { timeout: 120000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) return cb(new Error((stderr || String(err)).slice(0, 500)));
+      if (err) return cb(new Error(translateError(stderr || err.message)));
       try { cb(null, curateFormats(JSON.parse(stdout))); }
-      catch (e) { cb(new Error('Could not parse yt-dlp output')); }
+      catch (e) { cb(new Error('Could not understand what yt-dlp reported for that link.')); }
     });
 }
 
 function pumpQueue() {
-  const running = [...jobs.values()].filter((j) => j.status === 'running').length;
   while (queue.length && [...jobs.values()].filter((j) => j.status === 'running').length < MAX_PARALLEL) {
     const id = queue.shift();
     const job = jobs.get(id);
@@ -54,6 +63,18 @@ function emit(job, data) {
   }
 }
 
+function fmtSpeed(bytesPerSec) {
+  if (bytesPerSec == null) return null;
+  return `${(bytesPerSec / 1024 / 1024).toFixed(1)} MiB/s`;
+}
+
+function fmtEta(seconds) {
+  if (seconds == null) return null;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 function startJob(job) {
   job.status = 'running';
   job.startedAt = Date.now();
@@ -61,10 +82,13 @@ function startJob(job) {
     url: job.url, mode: job.mode, quality: job.quality,
     audioFormat: job.audioFormat, videoFormat: job.videoFormat,
     outDir: OUT_DIR, fragments: 8,
+    allowPlaylist: job.playlist, subtitles: job.subs,
   });
   job.args = args;
   emit(job, { type: 'status', status: 'running' });
-  const child = spawn(YTDLP, args);
+  // Detached so cancelling can kill the whole process group: yt-dlp spawns
+  // ffmpeg as a child, and killing only yt-dlp would orphan it.
+  const child = spawn(YTDLP, args, { detached: process.platform !== 'win32' });
   job.child = child;
   let errBuf = '';
   child.stdout.on('data', (d) => {
@@ -73,13 +97,18 @@ function startJob(job) {
       if (!p) continue;
       if (p.percent != null) {
         job.percent = p.percent;
-        job.speed = p.speedText || (p.speed ? `${(p.speed / 1024 / 1024).toFixed(1)} MiB/s` : null);
-        job.eta = p.etaText || (p.eta != null ? `${p.eta}s` : null);
+        job.speed = p.speedText || fmtSpeed(p.speed);
+        job.eta = p.etaText || fmtEta(p.eta);
         job.size = p.totalText || (p.total ? `${(p.total / 1024 / 1024).toFixed(1)} MiB` : null);
         emit(job, { type: 'progress', percent: job.percent, speed: job.speed, eta: job.eta, size: job.size });
       }
       if (p.destination) { job.file = path.basename(p.destination); emit(job, { type: 'file', file: job.file }); }
+      if (p.alreadyDownloaded) { job.file = path.basename(p.alreadyDownloaded); job.percent = 100; emit(job, { type: 'file', file: job.file }); }
       if (p.merging) { job.file = path.basename(p.merging); emit(job, { type: 'file', file: job.file }); }
+      if (p.playlistItem != null) {
+        job.playlistItem = p.playlistItem; job.playlistTotal = p.playlistTotal;
+        emit(job, { type: 'progress', percent: job.percent, playlistItem: p.playlistItem, playlistTotal: p.playlistTotal });
+      }
     }
   });
   child.stderr.on('data', (d) => { errBuf = (errBuf + String(d)).slice(-4000); });
@@ -87,17 +116,40 @@ function startJob(job) {
   child.on('close', (code) => {
     if (job.status === 'canceled') return finish(job, 'canceled');
     if (code === 0) { job.percent = 100; finish(job, 'done'); }
-    else finish(job, 'error', errBuf.trim().split('\n').pop() || `yt-dlp exited with code ${code}`);
+    else finish(job, 'error', translateError(errBuf) || `yt-dlp exited with code ${code}`);
   });
 }
 
+function killJob(job) {
+  const child = job.child;
+  if (!child || child.exitCode !== null) return;
+  try {
+    if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM');
+    else child.kill('SIGTERM');
+  } catch { try { child.kill('SIGTERM'); } catch { /* already gone */ } }
+  // If it ignores SIGTERM, do not leave a stuck ffmpeg behind.
+  setTimeout(() => {
+    try {
+      if (child.exitCode === null) {
+        if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      }
+    } catch { /* already gone */ }
+  }, 3000).unref();
+}
+
 function finish(job, status, error) {
+  if (job.finished) return; // close + cancel can both fire; finish once
+  job.finished = true;
   job.status = status;
   if (error) job.error = error;
   job.finishedAt = Date.now();
   emit(job, { type: 'status', status, error: job.error, file: job.file });
   for (const res of job.listeners) res.end();
   job.listeners = [];
+  // Keep memory bounded: drop the oldest finished jobs past the cap.
+  const finished = [...jobs.values()].filter((j) => j.finished).sort((a, b) => a.finishedAt - b.finishedAt);
+  for (const old of finished.slice(0, Math.max(0, finished.length - MAX_JOBS))) jobs.delete(old.id);
   pumpQueue();
 }
 
@@ -105,41 +157,69 @@ function jobView(j) {
   return { id: j.id, url: j.url, title: j.title, mode: j.mode, quality: j.quality,
     audioFormat: j.audioFormat, videoFormat: j.videoFormat, status: j.status,
     percent: j.percent, speed: j.speed, eta: j.eta, size: j.size, file: j.file,
-    error: j.error, createdAt: j.createdAt, startedAt: j.startedAt, finishedAt: j.finishedAt };
+    error: j.error, playlist: !!j.playlist, subs: j.subs || null,
+    playlistItem: j.playlistItem || null, playlistTotal: j.playlistTotal || null,
+    createdAt: j.createdAt, startedAt: j.startedAt, finishedAt: j.finishedAt };
 }
 
-function readBody(req, cb) {
+function readBody(req, res, cb) {
   let b = '';
-  req.on('data', (c) => { b += c; if (b.length > 1e6) req.destroy(); });
+  req.on('data', (c) => {
+    b += c;
+    if (b.length > 1e6) { res.writeHead(413, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'request too large' })); req.destroy(); }
+  });
   req.on('end', () => { try { cb(JSON.parse(b || '{}')); } catch { cb(null); } });
 }
 
+function listFiles() {
+  try {
+    return fs.readdirSync(OUT_DIR).filter((f) => !f.startsWith('.')).map((f) => {
+      const st = fs.statSync(path.join(OUT_DIR, f));
+      return st.isFile() ? { name: f, size: st.size, mtime: st.mtimeMs } : null;
+    }).filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+  } catch {
+    return [];
+  }
+}
+
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, `http://localhost:${PORT}`);
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
   if (u.pathname === '/api/deps' && req.method === 'GET') {
-    return checkDeps((deps) => send(200, { deps, outDir: OUT_DIR, maxParallel: MAX_PARALLEL }));
+    return checkDeps((deps) => send(200, { version: VERSION, deps, outDir: OUT_DIR, maxParallel: MAX_PARALLEL }));
   }
   if (u.pathname === '/api/probe' && req.method === 'POST') {
-    return readBody(req, (body) => {
+    return readBody(req, res, (body) => {
       if (!body || !body.url) return send(400, { error: 'url required' });
-      probe(body.url, (err, info) => err ? send(200, { error: err.message }) : send(200, { info }));
+      if (!isHttpUrl(body.url)) return send(400, { error: 'That is not a valid http(s) link.' });
+      probe(body.url.trim(), (err, info) => err ? send(200, { error: err.message }) : send(200, { info }));
     });
   }
   if (u.pathname === '/api/download' && req.method === 'POST') {
-    return readBody(req, (body) => {
+    return readBody(req, res, (body) => {
       if (!body || !body.url) return send(400, { error: 'url required' });
+      if (!isHttpUrl(body.url)) return send(400, { error: 'That is not a valid http(s) link.' });
+      const mode = body.mode === 'audio' ? 'audio' : 'video';
+      const quality = Number(body.quality) || 0;
+      if (!isValidQuality(quality)) return send(400, { error: `quality must be 0 (best) or one of 2160, 1440, 1080, 720, 480, 360, 240, 144` });
+      const audioFormat = body.audioFormat || 'mp3';
+      const videoFormat = body.videoFormat || 'mp4';
+      if (!isValidFormat('audio', audioFormat) || !isValidFormat('video', videoFormat)) {
+        return send(400, { error: 'Unknown format. Video: mp4 or webm. Audio: mp3, m4a, opus, flac or wav.' });
+      }
+      const subs = body.subs && isValidSubLang(body.subs) ? body.subs : null;
       const job = {
-        id: randomUUID(), url: body.url, title: body.title || body.url,
-        mode: body.mode === 'audio' ? 'audio' : 'video',
-        quality: Number(body.quality) || 0,
-        audioFormat: body.audioFormat || 'mp3',
-        videoFormat: body.videoFormat || 'mp4',
+        id: randomUUID(), url: body.url.trim(), title: body.title || body.url.trim(),
+        mode, quality, audioFormat, videoFormat,
+        playlist: body.playlist === true, subs,
         status: 'queued', percent: 0, speed: null, eta: null, size: null,
-        file: null, error: null, events: [], listeners: [], createdAt: Date.now(),
+        file: null, error: null, finished: false,
+        playlistItem: null, playlistTotal: null,
+        events: [], listeners: [], createdAt: Date.now(),
       };
       jobs.set(job.id, job);
       queue.push(job.id);
@@ -156,7 +236,7 @@ const server = http.createServer((req, res) => {
     if (!job) return send(404, { error: 'not found' });
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     res.write(`data: ${JSON.stringify({ type: 'snapshot', job: jobView(job) })}\n\n`);
-    if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') return res.end();
+    if (job.finished) return res.end();
     job.listeners.push(res);
     req.on('close', () => { job.listeners = job.listeners.filter((r) => r !== res); });
     return;
@@ -165,37 +245,49 @@ const server = http.createServer((req, res) => {
   if (cancelMatch && req.method === 'POST') {
     const job = jobs.get(cancelMatch[1]);
     if (!job) return send(404, { error: 'not found' });
-    if (job.status === 'queued') { job.status = 'canceled'; }
-    else if (job.status === 'running' && job.child) { job.status = 'canceled'; job.child.kill('SIGTERM'); }
+    if (job.status === 'queued') { job.status = 'canceled'; finish(job, 'canceled'); }
+    else if (job.status === 'running') { job.status = 'canceled'; killJob(job); }
     else return send(200, { job: jobView(job) });
-    finish(job, 'canceled');
     return send(200, { job: jobView(job) });
   }
   if (u.pathname === '/api/files' && req.method === 'GET') {
-    const files = fs.readdirSync(OUT_DIR).filter((f) => !f.startsWith('.')).map((f) => {
-      const st = fs.statSync(path.join(OUT_DIR, f));
-      return { name: f, size: st.size, mtime: st.mtimeMs };
-    }).sort((a, b) => b.mtime - a.mtime);
-    return send(200, { files });
+    return send(200, { files: listFiles() });
+  }
+  const fileMatch = u.pathname.match(/^\/api\/files\/(.+)$/);
+  if (fileMatch && req.method === 'DELETE') {
+    const name = path.basename(decodeURIComponent(fileMatch[1]));
+    const fp = path.join(OUT_DIR, name);
+    try {
+      if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) return send(404, { error: 'not found' });
+      fs.unlinkSync(fp);
+      return send(200, { deleted: name });
+    } catch (e) { return send(500, { error: `Could not delete that file: ${e.message}` }); }
   }
   if (u.pathname.startsWith('/files/') && req.method === 'GET') {
     const name = path.basename(decodeURIComponent(u.pathname.slice(7)));
     const fp = path.join(OUT_DIR, name);
-    if (!fs.existsSync(fp)) return send(404, { error: 'not found' });
-    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'content-length': fs.statSync(fp).size });
-    return fs.createReadStream(fp).pipe(res);
+    try {
+      if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) return send(404, { error: 'not found' });
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'content-length': fs.statSync(fp).size });
+      return fs.createReadStream(fp).pipe(res);
+    } catch { return send(404, { error: 'not found' }); }
   }
-  // static
+  // static files from public/ only — the resolved path must stay inside it.
   let p = u.pathname === '/' ? '/index.html' : u.pathname;
-  const fp = path.join(__dirname, 'public', path.normalize(p).replace(/^(\.\.[\/\\])+/, ''));
-  if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
-    res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' });
-    return fs.createReadStream(fp).pipe(res);
-  }
+  let decoded;
+  try { decoded = decodeURIComponent(p); } catch { return send(404, { error: 'not found' }); }
+  const fp = path.resolve(PUBLIC_DIR, '.' + path.normalize(decoded).replace(/^(\.\.[\/\\])+/, ''));
+  if (!fp.startsWith(PUBLIC_DIR + path.sep) && fp !== PUBLIC_DIR) return send(404, { error: 'not found' });
+  try {
+    if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+      res.writeHead(200, { 'content-type': MIME[path.extname(fp)] || 'application/octet-stream' });
+      return fs.createReadStream(fp).pipe(res);
+    }
+  } catch { /* fall through to 404 */ }
   send(404, { error: 'not found' });
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`cliphaul UI: http://127.0.0.1:${PORT}`);
+  console.log(`cliphaul ${VERSION} UI: http://127.0.0.1:${PORT}`);
   console.log(`downloads -> ${OUT_DIR}`);
 });
